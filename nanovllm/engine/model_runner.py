@@ -13,7 +13,15 @@ from nanovllm.utils.loader import load_model
 
 
 class ModelRunner:
-
+    """
+    config是推理引擎怎么跑的配置参数
+    hf_config是huggingface_model的参数
+    即模型结构长什么样
+    config.model是指向模型权重所在路径的一个字符串
+    self.model是创建的实例化的模型对象
+    load_model把模型权重填进实例化模型对象
+    
+    """
     def __init__(self, config: Config, rank: int, event: Event | list[Event]):
         self.config = config
         hf_config = config.hf_config
@@ -30,6 +38,22 @@ class ModelRunner:
         torch.set_default_device("cuda")
         self.model = Qwen3ForCausalLM(hf_config)
         load_model(self.model, config.model)
+        """
+        sampler采样是在计算得到logits之后的步骤,在输出token_id之前
+                        Greedy 解码	这个 Sampler(温度采样)
+        选词规则	永远 argmax,取概率最大的词	按 softmax(logits/temp) 的概率随机抽
+        随机性	无,完全确定	有,每次可能不同
+        概率 5% 的词	永远不会选	有 5% 概率被选中
+        温度的作用	无作用(argmax 对温度不敏感)	有作用,温度越低越接近 greedy
+        温度 → 0	本来就一样	退化成 greedy(分布尖成一根针)
+        top-k采样:
+        只保留概率最高的 k 个词,其余全部清零,重新归一化后再采样
+        top-p采样:
+        保留"概率从高到低累加,直到累计达到 p"的那一小撮词,其余清零,重新归一化再采样
+        现代llm一般是:
+        logits → 除温度 → softmax → top-k 裁剪 → top-p 裁剪 → 重新归一化 → 采样token_id
+        温度就是softmax的温度调节,softmax(logits/temp)详细见cs336_1_nn_utils.py
+        """
         self.sampler = Sampler()
         self.warmup_model()
         self.allocate_kv_cache()
@@ -109,11 +133,30 @@ class ModelRunner:
         current = torch.cuda.memory_stats()["allocated_bytes.all.current"]
         num_kv_heads = hf_config.num_key_value_heads // self.world_size
         head_dim = getattr(hf_config, "head_dim", hf_config.hidden_size // hf_config.num_attention_heads)
+        """
+        block_bytes是算单个KV cache的字节数
+        block_size是一个块的token数目,比如一个块有256个token的kv cache
+        然后计算块所占的字节数即可
+        推理时会有新的token生成 所以会有新的kv_cache 需要写入已分配好的空间中
+        """
+        
         block_bytes = 2 * hf_config.num_hidden_layers * self.block_size * num_kv_heads * head_dim * hf_config.dtype.itemsize
         config.num_kvcache_blocks = int(total * config.gpu_memory_utilization - used - peak + current) // block_bytes
         assert config.num_kvcache_blocks > 0
+        """
+        分配的KV cache的总大小是固定的,上面的代码一次算出最多能分配多少个块 之后不会再变大
+        如果推理时不够用了 就会把某些在跑的sequence释放掉 之后重算
+        gpu_memory_utilization是显存利用率 即允许推理引擎使用整张GPU显存的比例
+        kv_cache_memory=总预算-已经使用的(模型权重+cuda上下文等)-前向时临时的激活值内存(峰值比稳态多的)
+        然后除以一个块的大小即是kv_cache块的总大小
+        """
         self.kv_cache = torch.empty(2, hf_config.num_hidden_layers, config.num_kvcache_blocks, self.block_size, num_kv_heads, head_dim)
         layer_id = 0
+        """
+        在这里把kv_cache的大张量视图给了每层attention的k_cache和v_cache
+        然后在前向写数据的时候可以直接把大张量写进缓存,也防止把缓存当成参数进行层层传递
+        同时保存了当前cache是第几层的信息
+        """
         for module in self.model.modules():
             if hasattr(module, "k_cache") and hasattr(module, "v_cache"):
                 module.k_cache = self.kv_cache[0, layer_id]

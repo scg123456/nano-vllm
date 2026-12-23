@@ -109,7 +109,14 @@ class Qwen3MLP(nn.Module):
         )
         assert hidden_act == "silu"
         self.act_fn = SiluAndMul()
-
+    """
+    采用了算子融合,将两个权重按一次chunk取出,从而减少一次x的显存读取
+    计算量没有减少,但是带宽瓶颈缓解
+    先升维后降维
+    对于MoE 可以通过改变intermediate_size来改变专家参数大小(知识量大小)
+    MoE不一定会降低显存(有时反而会增加) 但是会降低推理延迟
+    每个token计算量更少 
+    """
     def forward(self, x):
         gate_up = self.gate_up_proj(x)
         x = self.act_fn(gate_up)

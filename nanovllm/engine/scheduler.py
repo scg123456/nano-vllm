@@ -25,7 +25,16 @@ class Scheduler:
     def schedule(self) -> tuple[list[Sequence], bool]:
         scheduled_seqs = []
         num_batched_tokens = 0
+        """
+        prefill并行处理输入的所有prompt的token 一次喂多个token
+        前向计算出它们的kv_cache和下一个预测的logits
+        之后对最后一个token计算出的logits进行采样
 
+        decode添加上一步生成的token 前向只计算这一个token的k/v
+        然后采样出下一个token 重复添加并生成下一个
+        和prefill的区别是它每次只喂一个token
+        
+        """
         # prefill
         while self.waiting and len(scheduled_seqs) < self.max_num_seqs:
             seq = self.waiting[0]

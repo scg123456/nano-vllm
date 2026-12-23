@@ -13,7 +13,11 @@ from nanovllm.engine.model_runner import ModelRunner
 
 
 class LLMEngine:
-
+    """
+    一个*是打包解包操作,收集多个参数
+    两个*是收集多个关键字参数,打包成字典
+    
+    """
     def __init__(self, model, **kwargs):
         config_fields = {field.name for field in fields(Config)}
         config_kwargs = {k: v for k, v in kwargs.items() if k in config_fields}

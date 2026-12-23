@@ -3,6 +3,31 @@ from nanovllm import LLM, SamplingParams
 from transformers import AutoTokenizer
 
 
+"""
+           GPU 显存分布
+┌──────────────────────────────────┐
+│                                  │
+│       模型权重 Model Weights      │
+│       Wq、Wk、Wv、MLP 等          │
+│                                  │
+├──────────────────────────────────┤
+│                                  │
+│       KV Cache                   │
+│       历史 Token 的 K、V 向量     │
+│                                  │
+├──────────────────────────────────┤
+│       中间激活值 Activations      │
+├──────────────────────────────────┤
+│       CUDA 上下文、临时工作区等    │
+├──────────────────────────────────┤
+│       剩余可用显存                │
+└──────────────────────────────────┘
+
+
+
+
+"""
+
 def main():
     path = os.path.expanduser("~/huggingface/Qwen3-0.6B/")
     tokenizer = AutoTokenizer.from_pretrained(path)
